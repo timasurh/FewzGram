@@ -1,0 +1,74 @@
+name: Build FewzGram APK
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Generate temporary debug keystore
+        run: |
+          mkdir -p TMessagesProj/config
+          keytool -genkeypair -v \
+            -keystore TMessagesProj/config/release.keystore \
+            -alias fewzgram \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass android -keypass android \
+            -dname "CN=FewzGram,O=FewzGram,C=US"
+
+      - name: Inject API keys into BuildVars.java
+        env:
+          TG_APP_ID: ${{ secrets.TG_APP_ID }}
+          TG_APP_HASH: ${{ secrets.TG_APP_HASH }}
+        run: |
+          python3 - <<'EOF'
+          import os, re
+          from pathlib import Path
+
+          p = Path("TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java")
+          text = p.read_text(encoding="utf-8")
+          app_id = os.environ["TG_APP_ID"].strip()
+          app_hash = os.environ["TG_APP_HASH"].strip()
+
+          text = re.sub(r'public static int APP_ID = \d+;', f'public static int APP_ID = {app_id};', text)
+          text = re.sub(r'public static String APP_HASH = "[^"]+";', f'public static String APP_HASH = "{app_hash}";', text)
+          p.write_text(text, encoding="utf-8")
+          EOF
+
+      - name: Build Debug APK
+        env:
+          ORG_GRADLE_PROJECT_RELEASE_STORE_PASSWORD: android
+          ORG_GRADLE_PROJECT_RELEASE_KEY_ALIAS: fewzgram
+          ORG_GRADLE_PROJECT_RELEASE_KEY_PASSWORD: android
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon --stacktrace :TMessagesProj_App:assembleAfatDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: FewzGram-APK
+          path: "**/build/outputs/apk/**/*.apk"
+          if-no-files-found: error
+          
